@@ -32,7 +32,7 @@ class RulesApplierPlugin
      * @param \Magento\Quote\Model\Quote\Item\AbstractItem $item
      * @param \Magento\SalesRule\Model\ResourceModel\Rule\Collection $rules
      * @param bool $skipValidation
-     * @param mixed $couponCode
+     * @param array $couponCodes
      * @return array
      *
      * @SuppressWarnings(PHPMD.UnusedFormalParameter)
@@ -43,10 +43,11 @@ class RulesApplierPlugin
         $item,
         $rules,
         $skipValidation,
-        $couponCode
+        array $couponCodes = []
     ) {
         // Find, process and remove the auto add free product rule from the stack
         $originalRules = array();
+        $appliedRuleIds = array();
         foreach ($rules as $rule) {
             if ($rule->getSimpleAction() === self::AUTO_ADD_FREE_PRODUCT) {
 
@@ -58,14 +59,23 @@ class RulesApplierPlugin
                 } else {
                     // Force it to apply the rule, otherwise the actions are never met and
                     // it would never get applied.
-                    $this->addFreeProduct($rule, $item);
+                    if ($this->addFreeProduct($rule, $item)) {
+                        // Flag the coupon as used on the address, otherwise the quote coupon code is
+                        // cleared by TotalsCollector::_validateCouponCode() and reported as not valid
+                        $subject->maintainAddressCouponCode(
+                            $item->getAddress(),
+                            $rule,
+                            $item->getQuote()->getCouponCode()
+                        );
+                        $appliedRuleIds[$rule->getRuleId()] = $rule->getRuleId();
+                    }
                 }
             } else {
                 $originalRules[] = $rule;
             }
         }
 
-        return $proceed($item, $originalRules, $skipValidation, $couponCode);
+        return $proceed($item, $originalRules, $skipValidation, $couponCodes) + $appliedRuleIds;
     }
 
     public function removeFreeProductDiscount($rule, $item)
@@ -115,7 +125,7 @@ class RulesApplierPlugin
             return; // Invalid rule type
         }
 
-        if (!isset($actions['conditions']) && count($actions['conditions']) !== 1) {
+        if (!isset($actions['conditions']) || count($actions['conditions']) !== 1) {
             return; // Invalid rule condition
         }
 
@@ -125,8 +135,9 @@ class RulesApplierPlugin
             return;
         }
         $freeItemId = $product->getIdBySku($condition['value']);
-        file_put_contents('/home/magento/htdocs/var/log/rules.log', 'freeItemId'.PHP_EOL, FILE_APPEND);
-        file_put_contents('/home/magento/htdocs/var/log/rules.log', $freeItemId.PHP_EOL, FILE_APPEND);
+        if (!$freeItemId) {
+            return; // Free product does not exist
+        }
         ////////////////////////////////////////////////////////////////////////////////////
         // Check the conditions...
         ////////////////////////////////////////////////////////////////////////////////////
@@ -139,17 +150,20 @@ class RulesApplierPlugin
             return; // Invalid rule type
         }
 
-        if (!isset($conditions['conditions']) && count($conditions['conditions']) !== 1) {
+        if (!isset($conditions['conditions']) || count($conditions['conditions']) !== 1) {
             return; // Invalid rule condition
         }
 
         // Is this a product combination rule?
         $condition = $conditions['conditions'][0];
-        if ($condition['type'] !== 'Magento\SalesRule\Model\Rule\Condition\Product\Found') {
+        if (!in_array($condition['type'], [
+            'Magento\SalesRule\Model\Rule\Condition\Product\Found',
+            'Magento\SalesRule\Model\Rule\Condition\Product\Subselect',
+        ], true)) {
             return; // Invalid rule condition
         }
 
-        if (!isset($condition['conditions']) && count($condition['conditions']) !== 1) {
+        if (!isset($condition['conditions']) || count($condition['conditions']) !== 1) {
             return; // Invalid rule condition
         }
 
@@ -170,8 +184,6 @@ class RulesApplierPlugin
         ////////////////////////////////////////////////////////////////////////////////////
         // Get the number of paid/free items in the cart
         ////////////////////////////////////////////////////////////////////////////////////
-        file_put_contents('/home/magento/htdocs/var/log/rules.log', 'Get the number of paid/free items in the cart'.PHP_EOL, FILE_APPEND);
-
         /** @var \Magento\Quote\Model\Quote $quote */
         $quote = $item->getQuote();
 
@@ -181,6 +193,10 @@ class RulesApplierPlugin
                 $paidItemQty = $item->getQty();
                 break;
             }
+        }
+
+        if (!$paidItemQty) {
+            return; // Paid product is not in the cart
         }
 
         ////////////////////////////////////////////////////////////////////////////////////
@@ -201,11 +217,16 @@ class RulesApplierPlugin
             $quoteItem = $quote->addProduct($freeProduct, $paidItemQty);
         }
 
-        if ($quoteItem) {
+        // addProduct() returns an error string when the product cannot be added
+        if ($quoteItem instanceof \Magento\Quote\Model\Quote\Item) {
             $quoteItem->setCustomPrice(0);
             $quoteItem->setOriginalCustomPrice(0);
             $quoteItem->setQty($paidItemQty);
             $quoteItem->save();
+
+            return true;
         }
+
+        return false;
     }
 }
