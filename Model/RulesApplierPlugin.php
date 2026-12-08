@@ -1,4 +1,5 @@
 <?php
+
 namespace Zero1\AutoAddFreeProduct\Model;
 
 use Magento\Quote\Model\Quote\Address;
@@ -103,7 +104,8 @@ class RulesApplierPlugin
 
             // Force it to apply the rule, otherwise the actions are never met and
             // it would never get applied.
-            if ($this->canProcessRule($rule, $item->getAddress())
+            if (
+                $this->canProcessRule($rule, $item->getAddress())
                 && $this->addFreeProduct($rule, $item)
             ) {
                 // Flag the coupon as used on the address, otherwise the quote coupon code is
@@ -178,9 +180,12 @@ class RulesApplierPlugin
 
         /** @var \Magento\Quote\Model\Quote $quote */
         $quote = $item->getQuote();
-        if (!$quote || !$quote->getId()) {
-            return false; // The free item can only be saved against a saved quote
+
+        if (!$quote) {
+            return false;
         }
+        // The quote may not be saved yet, e.g. the first product added in a new session: Checkout\Model\Cart::save()
+        // collects the totals before saving the quote. The free item is then saved along with the quote.
 
         $freeItemQty = $this->getFreeItemQty($rule, $quote);
         if (!$freeItemQty) {
@@ -249,7 +254,8 @@ class RulesApplierPlugin
 
         // Is this a product combination rule?
         $condition = $actions['conditions'][0];
-        if ($condition['type'] !== 'Magento\SalesRule\Model\Rule\Condition\Product'
+        if (
+            $condition['type'] !== 'Magento\SalesRule\Model\Rule\Condition\Product'
             || !isset($condition['value'])
             || is_array($condition['value'])
         ) {
@@ -334,7 +340,8 @@ class RulesApplierPlugin
         }
 
         $condition = $condition['conditions'][0];
-        if ($condition['type'] !== 'Magento\SalesRule\Model\Rule\Condition\Product'
+        if (
+            $condition['type'] !== 'Magento\SalesRule\Model\Rule\Condition\Product'
             || ($condition['attribute'] ?? null) !== 'sku'
             || ($condition['operator'] ?? null) !== '=='
             || !isset($condition['value'])
@@ -357,7 +364,8 @@ class RulesApplierPlugin
     protected function getFreeQuoteItem($quote, $rule, $freeItemId)
     {
         foreach ($quote->getAllVisibleItems() as $quoteItem) {
-            if ($quoteItem->getProductId() == $freeItemId
+            if (
+                $quoteItem->getProductId() == $freeItemId
                 && $this->getFreeQuoteItemRuleId($quoteItem) === (int)$rule->getRuleId()
             ) {
                 return $quoteItem;
@@ -409,7 +417,9 @@ class RulesApplierPlugin
             $quoteItem->setCustomPrice(0);
             $quoteItem->setOriginalCustomPrice(0);
             $quoteItem->setQty($qty);
-            $quoteItem->save();
+            if ($quote->getId()) {
+                $quoteItem->save();
+            }
         } catch (\Exception $e) {
             $this->logger->error(sprintf(
                 'Zero1_AutoAddFreeProduct: rule %s could not add free product %s: %s',
@@ -458,7 +468,9 @@ class RulesApplierPlugin
 
         if ((float)$quoteItem->getQty() !== (float)$qty) {
             $quoteItem->setQty($qty);
-            $quoteItem->save();
+            if ($quoteItem->getQuote() && $quoteItem->getQuote()->getId()) {
+                $quoteItem->save();
+            }
             $this->freeProductState->setChanged();
         }
     }
